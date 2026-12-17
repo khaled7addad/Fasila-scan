@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>مسح الحضور – دورة فسيلة</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
@@ -12,7 +13,7 @@
   header { background: #1f6f4a; color: #fff; padding: 12px 16px; text-align: center;
            font-size: 17px; font-weight: 700; }
   main { padding: 12px; max-width: 520px; margin: 0 auto; }
-  #lecInfo { text-align: center; font-size: 14px; margin-bottom: 8px; color: #55645d; }
+  #lecInfo { text-align: center; font-size: 15px; margin-bottom: 8px; color: #33433b; font-weight: 600; }
   #reader { border-radius: 12px; overflow: hidden; background: #000; margin-top: 10px; }
   #result { margin-top: 12px; padding: 16px; border-radius: 12px; text-align: center;
             background: #e3e8e5; font-size: 17px; min-height: 84px; word-break: break-word; }
@@ -20,6 +21,9 @@
   #result.ok { background: #d4f0de; color: #0f5a33; }
   #result.duplicate { background: #fff0c2; color: #7a5a00; }
   #result.unknown, #result.error, #result.closed { background: #fcd9d4; color: #8a2417; }
+  #stats { margin-top: 10px; display: flex; gap: 8px; text-align: center; }
+  #stats div { flex: 1; background: #fff; border-radius: 10px; padding: 8px 4px; font-size: 13px; }
+  #stats b { display: block; font-size: 20px; }
   #note { margin-top: 10px; font-size: 13px; color: #8a2417; word-break: break-word; }
   button { width: 100%; padding: 14px; font-size: 16px; font-weight: 700;
            border: 0; border-radius: 10px; color: #fff; background: #1f6f4a; }
@@ -29,50 +33,94 @@
 <body>
 <header>مسح الحضور – دورة فسيلة</header>
 <main>
-  <div id="lecInfo"></div>
+  <div id="lecInfo">جارٍ التحميل...</div>
   <button id="btnStart">▶ تشغيل الكاميرا</button>
   <div id="reader"></div>
   <div id="note" class="hidden"></div>
   <div id="result">اضغط تشغيل الكاميرا ثم وجّهها نحو الـ QR</div>
+  <div id="stats">
+    <div><b id="stPresent">-</b>حاضر</div>
+    <div><b id="stAbsent">-</b>غائب</div>
+    <div><b id="stTotal">-</b>الإجمالي</div>
+  </div>
 </main>
 
 <script>
 (function () {
-  // سنضع هنا رابط Apps Script في الخطوة 3. فارغ الآن = وضع الاختبار
-  var API_URL = '';
+  var API_URL = 'https://script.google.com/macros/s/AKfycbzJH2mx0DwmKFNU1Mhvt9l3UwwZ6uSCwAsJjIZmfCJgut3rhCMOqum6bxCBJBW0IJjYwg/exec';
 
-  var params = new URLSearchParams(location.search);
-  var LEC_ID = params.get('lec') || '';
   var $ = function (id) { return document.getElementById(id); };
   var elResult = $('result'), elNote = $('note');
-  var scanner = null, lastCode = '', lastTime = 0;
+  var scanner = null, busy = false, lastCode = '', lastTime = 0;
 
-  $('lecInfo').textContent = LEC_ID ? ('المحاضرة: ' + LEC_ID) : 'لم تُحدد محاضرة (وضع اختبار الكاميرا)';
+  // قراءة المحاضرة وكلمة السر، ثم إخفاء كلمة السر من شريط العنوان
+  var params = new URLSearchParams(location.search);
+  var LEC_ID = params.get('lec') || '';
+  var PW = '';
+  var h = location.hash.replace(/^#/, '');
+  if (h) PW = new URLSearchParams(h).get('pw') || '';
+  try {
+    if (PW) sessionStorage.setItem('fasila_pw', PW);
+    else PW = sessionStorage.getItem('fasila_pw') || '';
+  } catch (e) {}
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
 
   function show(status, name, msg) {
     elResult.className = status;
     elResult.innerHTML = (name ? '<div class="name"></div>' : '') + '<div class="msg"></div>';
     if (name) elResult.querySelector('.name').textContent = name;
     elResult.querySelector('.msg').textContent = msg;
-    if (navigator.vibrate) navigator.vibrate(80);
+    if (navigator.vibrate) navigator.vibrate(status === 'ok' ? 80 : [120, 60, 120]);
   }
 
-  function onCode(text) {
+  // إرسال طلب إلى Apps Script (text/plain يتجنب طلب preflight)
+  function api(action, extra) {
+    var body = { action: action, password: PW, lecture: LEC_ID };
+    for (var k in extra) body[k] = extra[k];
+    return fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); });
+  }
+
+  function loadStats() {
+    api('stats', {}).then(function (s) {
+      if (s.status === 'auth') return;
+      $('stPresent').textContent = s.present;
+      $('stAbsent').textContent = s.absent;
+      $('stTotal').textContent = s.total;
+    }).catch(function () {});
+  }
+
+  function submit(code) {
     var now = Date.now();
-    if (text === lastCode && now - lastTime < 4000) return;
-    lastCode = text; lastTime = now;
-    if (!API_URL) {
-      show('ok', '', 'قُرئ الرمز: ' + text + '  (وضع الاختبار، لم يُسجَّل شيء)');
-    }
+    if (busy || (code === lastCode && now - lastTime < 4000)) return;
+    busy = true; lastCode = code; lastTime = now;
+    elResult.className = ''; elResult.textContent = 'جارٍ التسجيل...';
+    api('record', { code: code })
+      .then(function (r) {
+        busy = false;
+        if (r.status === 'auth') {
+          show('error', '', 'كلمة السر غير صحيحة. ارجع للموقع الأساسي وادخل من جديد.');
+          return;
+        }
+        show(r.status, r.name || '', r.message || '');
+        if (r.status === 'ok' || r.status === 'duplicate') loadStats();
+      })
+      .catch(function (e) {
+        busy = false;
+        show('error', '', 'فشل الاتصال: ' + (e && e.message ? e.message : e));
+      });
   }
 
-  $('btnStart').addEventListener('click', function () {
+  function startCamera() {
     elNote.classList.add('hidden');
     if (!scanner) scanner = new Html5Qrcode('reader');
     scanner.start(
       { facingMode: 'environment' },
       { fps: 10, qrbox: { width: 240, height: 240 } },
-      onCode,
+      function (text) { submit(String(text).trim().toUpperCase()); },
       function () {}
     ).then(function () {
       $('btnStart').classList.add('hidden');
@@ -80,7 +128,28 @@
       elNote.textContent = 'تعذر تشغيل الكاميرا: ' + err;
       elNote.classList.remove('hidden');
     });
-  });
+  }
+  $('btnStart').addEventListener('click', startCamera);
+
+  // ---------- بدء الصفحة ----------
+  if (!LEC_ID || !PW) {
+    $('lecInfo').textContent = 'افتح هذه الصفحة من زر الكاميرا في الموقع الأساسي.';
+    $('btnStart').classList.add('hidden');
+    show('error', '', 'لا توجد محاضرة أو كلمة سر');
+  } else {
+    api('info', {}).then(function (i) {
+      if (i.status === 'auth') {
+        $('lecInfo').textContent = 'كلمة السر غير صحيحة';
+        $('btnStart').classList.add('hidden');
+        show('error', '', 'ارجع للموقع الأساسي وادخل من جديد.');
+        return;
+      }
+      $('lecInfo').textContent = (i.subject ? i.subject + ' – ' : '') + (i.title || LEC_ID);
+      loadStats();
+    }).catch(function () {
+      $('lecInfo').textContent = 'المحاضرة: ' + LEC_ID;
+    });
+  }
 })();
 </script>
 </body>
